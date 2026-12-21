@@ -1,0 +1,963 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IHM Asservissement AMF</title>
+<!--
+  IHM de l'asservissement en position d'une masse suspendue à un ressort AMF.
+  Ouvrir ce fichier dans Microsoft Edge ou Google Chrome (Web Serial).
+  Aucune installation, fonctionne hors ligne.
+
+  Protocole (115200 bauds, lignes ASCII terminées par \n) :
+    Carte -> PC  D,<t ms>,<pos mm>,<consigne mm>,<commande %x10>,<V mV>,<I mA>,<mode>,<capteur_ok>,<defaut>
+                 P,<Kp>,<Ki>,<consigne>,<I_MAX>,<Te ms>,<pos min>,<pos max>
+                 #texte (info)   !texte (défaut)
+    PC -> carte  C<mm>  A  M<%>  S  R  KP<val>  KI<val>  ?
+-->
+<style>
+:root{
+  --bg:#f3f4f6; --panel:#ffffff; --border:#dde1e7; --text:#1b2130; --muted:#667085;
+  --accent:#2563eb; --accent-text:#ffffff; --danger:#dc2626; --ok:#15803d; --warn:#b45309;
+  --c-pos:#2563eb; --c-cons:#dc2626; --c-cmd:#7c3aed; --c-v:#0e7490; --c-i:#c2410c; --c-p:#15803d;
+  --grid:#eceef2; --axis:#9aa1ad; --input:#f8f9fb;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0e1117; --panel:#161b22; --border:#2b313b; --text:#e6e8ec; --muted:#9aa3b2;
+    --accent:#3b82f6; --accent-text:#ffffff; --danger:#f05252; --ok:#4ade80; --warn:#fbbf24;
+    --c-pos:#60a5fa; --c-cons:#f87171; --c-cmd:#a78bfa; --c-v:#22d3ee; --c-i:#fb923c; --c-p:#4ade80;
+    --grid:#222832; --axis:#5d6675; --input:#0f141b;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0e1117; --panel:#161b22; --border:#2b313b; --text:#e6e8ec; --muted:#9aa3b2;
+  --accent:#3b82f6; --accent-text:#ffffff; --danger:#f05252; --ok:#4ade80; --warn:#fbbf24;
+  --c-pos:#60a5fa; --c-cons:#f87171; --c-cmd:#a78bfa; --c-v:#22d3ee; --c-i:#fb923c; --c-p:#4ade80;
+  --grid:#222832; --axis:#5d6675; --input:#0f141b;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0 8px 0 0;font-weight:650}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid var(--border);font-size:12.5px;color:var(--muted)}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.pill.on{color:var(--ok)} .pill.on .dot{background:var(--ok)}
+.pill.err{color:var(--danger)} .pill.err .dot{background:var(--danger)}
+.spacer{flex:1}
+button{font:inherit;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:7px;padding:6px 12px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+button.danger{background:var(--danger);border-color:var(--danger);color:#fff}
+button.sel{outline:2px solid var(--accent);outline-offset:1px;font-weight:600}
+input,select{font:inherit;color:var(--text);background:var(--input);border:1px solid var(--border);border-radius:6px;padding:5px 8px;min-width:0}
+input[type=range]{padding:0;width:100%;accent-color:var(--accent)}
+input[type=number]{width:90px}
+label{color:var(--muted);font-size:12.5px}
+.app{display:grid;grid-template-columns:340px minmax(0,1fr);gap:14px;padding:14px 16px;align-items:start}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.panel h2{font-size:12.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 10px;font-weight:650}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.row + .row{margin-top:8px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}
+.grid2 > div{display:flex;flex-direction:column;gap:3px}
+.grid2 input,.grid2 select{width:100%}
+.hint{color:var(--muted);font-size:12px;margin:6px 0 0}
+#btnStop{width:100%;padding:14px;font-size:17px;font-weight:700;letter-spacing:.04em}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+.banner{display:none;margin-top:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--danger);color:var(--danger);font-weight:600}
+.banner.show{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:10px}
+.kpi{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:9px 12px}
+.kpi .l{font-size:12px;color:var(--muted)}
+.kpi .v{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpi .u{font-size:13px;color:var(--muted);font-weight:400;margin-left:3px}
+.chartbox{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 10px 6px}
+.charthead{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin:0 0 4px 4px}
+.charthead b{color:var(--text);font-weight:600;margin-right:4px}
+.sw{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+canvas{display:block;width:100%}
+#cPos{height:260px} #cCmd{height:150px} #cElec{height:170px}
+#log{height:170px;overflow:auto;font:12px/1.45 ui-monospace,Consolas,monospace;background:var(--input);border:1px solid var(--border);border-radius:6px;padding:6px 8px;white-space:pre-wrap}
+#log .tx{color:var(--accent)} #log .error{color:var(--danger);font-weight:600} #log .info{color:var(--text)} #log .raw{color:var(--muted)}
+table.res{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+table.res td{padding:3px 0;border-bottom:1px solid var(--border)}
+table.res td:last-child{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.progress{height:6px;background:var(--grid);border-radius:4px;overflow:hidden;margin-top:8px}
+.progress > div{height:100%;width:0;background:var(--accent);transition:width .2s}
+.warn{color:var(--warn);font-size:12.5px;margin-top:6px}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+@media (max-width:900px){ .app{grid-template-columns:1fr;padding:12px 16px} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Asservissement AMF</h1>
+  <span id="pillLink" class="pill"><span class="dot"></span><span id="txtLink">Déconnecté</span></span>
+  <span id="pillMode" class="pill"><span class="dot"></span>Mode : <b id="txtMode">—</b></span>
+  <span id="pillRate" class="pill">— trames/s</span>
+  <span class="spacer"></span>
+  <button id="btnConnect" class="primary">Connecter la carte</button>
+  <button id="btnDemo">Mode démo (simulation)</button>
+  <button id="btnDisconnect" disabled>Déconnecter</button>
+</header>
+
+<div class="app">
+  <!-- ============ Colonne de commande ============ -->
+  <div class="col">
+
+    <section class="panel">
+      <h2>Pilotage</h2>
+      <button id="btnStop" class="danger needs-link" title="Raccourci : touche Échap">ARRÊT CHAUFFE (Échap)</button>
+      <div class="modes">
+        <button id="mStop" class="needs-link">STOP</button>
+        <button id="mMan" class="needs-link">MANUEL</button>
+        <button id="mAuto" class="needs-link">AUTO</button>
+      </div>
+      <div id="banner" class="banner"><span id="bannerTxt">Défaut</span><button id="btnAck" class="needs-link">Acquitter</button></div>
+      <p class="hint">STOP : PWM à 0 %. MANUEL : boucle ouverte, PWM imposée (identification). AUTO : correcteur PI sur la position.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Consigne de position (AUTO)</h2>
+      <div class="row">
+        <input id="consRange" type="range" min="20" max="350" step="1" value="150">
+      </div>
+      <div class="row">
+        <input id="consNum" type="number" min="20" max="350" step="1" value="150"> <span class="hint" style="margin:0">mm</span>
+        <span class="spacer"></span>
+        <button id="btnCons" class="primary needs-link">Envoyer</button>
+      </div>
+      <div class="row" id="consPresets"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Commande manuelle (boucle ouverte)</h2>
+      <div class="row"><input id="manRange" type="range" min="0" max="100" step="1" value="0"></div>
+      <div class="row">
+        <input id="manNum" type="number" min="0" max="100" step="1" value="0"> <span class="hint" style="margin:0">% PWM</span>
+        <span class="spacer"></span>
+        <button id="btnMan" class="primary needs-link">Appliquer</button>
+      </div>
+      <p class="hint">Passe la carte en mode MANUEL avec ce rapport cyclique.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Correcteur PI</h2>
+      <div class="grid2">
+        <div><label for="kp">Kp (% / mm)</label><input id="kp" type="number" step="0.1" min="0" value="6"></div>
+        <div><label for="ki">Ki (% / (mm·s))</label><input id="ki" type="number" step="0.05" min="0" value="1.5"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnGains" class="primary needs-link">Envoyer les gains</button>
+        <button id="btnParams" class="needs-link">Lire la carte</button>
+      </div>
+      <p class="hint" id="paramsTxt">Paramètres carte : —</p>
+    </section>
+
+    <section class="panel">
+      <h2>Essai indiciel</h2>
+      <div class="grid2">
+        <div style="grid-column:1/3"><label for="tType">Type d'essai</label>
+          <select id="tType">
+            <option value="bo">Boucle ouverte : échelon de PWM (identification)</option>
+            <option value="bf">Boucle fermée : échelon de consigne (performances)</option>
+          </select></div>
+        <div><label for="tV0" id="lV0">PWM initiale (%)</label><input id="tV0" type="number" value="0"></div>
+        <div><label for="tV1" id="lV1">PWM finale (%)</label><input id="tV1" type="number" value="40"></div>
+        <div><label for="tPre">Attente avant échelon (s)</label><input id="tPre" type="number" min="1" value="5"></div>
+        <div><label for="tPost">Durée après échelon (s)</label><input id="tPost" type="number" min="2" value="60"></div>
+      </div>
+      <div class="row" style="margin-top:8px"><label><input id="tStopEnd" type="checkbox" checked> Couper la chauffe à la fin</label></div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnTest" class="primary needs-link">Lancer l'essai</button>
+        <button id="btnTestCancel" disabled>Annuler</button>
+        <button id="btnTestCsv" disabled>CSV de l'essai</button>
+      </div>
+      <div class="progress"><div id="tProg"></div></div>
+      <p class="hint" id="tStatus">Aucun essai en cours.</p>
+      <div id="tResults"></div>
+    </section>
+
+  </div>
+
+  <!-- ============ Colonne mesures ============ -->
+  <div class="col">
+    <div class="kpis">
+      <div class="kpi"><div class="l">Position</div><div class="v"><span id="kPos">—</span><span class="u">mm</span></div></div>
+      <div class="kpi"><div class="l">Consigne</div><div class="v"><span id="kCons">—</span><span class="u">mm</span></div></div>
+      <div class="kpi"><div class="l">Erreur</div><div class="v"><span id="kErr">—</span><span class="u">mm</span></div></div>
+      <div class="kpi"><div class="l">Commande</div><div class="v"><span id="kCmd">—</span><span class="u">%</span></div></div>
+      <div class="kpi"><div class="l">Tension ressort</div><div class="v"><span id="kV">—</span><span class="u">V</span></div></div>
+      <div class="kpi"><div class="l">Courant</div><div class="v"><span id="kI">—</span><span class="u">A</span></div></div>
+      <div class="kpi"><div class="l">Puissance</div><div class="v"><span id="kP">—</span><span class="u">W</span></div></div>
+      <div class="kpi"><div class="l">Capteur ToF</div><div class="v" id="kOk">—</div></div>
+    </div>
+
+    <div class="panel" style="padding:8px 12px">
+      <div class="toolbar">
+        <label for="win">Fenêtre</label>
+        <select id="win">
+          <option value="20">20 s</option>
+          <option value="60" selected>60 s</option>
+          <option value="120">2 min</option>
+          <option value="300">5 min</option>
+          <option value="all">Tout</option>
+        </select>
+        <button id="btnPause">Pause</button>
+        <button id="btnClear">Effacer</button>
+        <span class="spacer"></span>
+        <button id="btnRec">● Enregistrer</button>
+        <span id="recInfo" class="hint" style="margin:0">0 point</span>
+        <button id="btnCsv">Exporter CSV</button>
+        <label><input id="csvFr" type="checkbox" checked> Format Excel FR</label>
+      </div>
+    </div>
+
+    <div class="chartbox">
+      <div class="charthead"><b>Position</b>
+        <span><i class="sw" style="background:var(--c-pos)"></i>mesure (mm)</span>
+        <span><i class="sw" style="background:var(--c-cons)"></i>consigne (mm)</span></div>
+      <canvas id="cPos"></canvas>
+    </div>
+    <div class="chartbox">
+      <div class="charthead"><b>Commande</b>
+        <span><i class="sw" style="background:var(--c-cmd)"></i>rapport cyclique PWM (%)</span></div>
+      <canvas id="cCmd"></canvas>
+    </div>
+    <div class="chartbox">
+      <div class="charthead"><b>Électrique</b>
+        <span><i class="sw" style="background:var(--c-v)"></i>tension (V)</span>
+        <span><i class="sw" style="background:var(--c-i)"></i>courant (A)</span>
+        <span><i class="sw" style="background:var(--c-p)"></i>puissance (W)</span></div>
+      <canvas id="cElec"></canvas>
+    </div>
+
+    <section class="panel">
+      <h2>Journal</h2>
+      <div id="log"></div>
+      <div class="row" style="margin-top:8px">
+        <input id="term" placeholder="Commande brute, ex. C180, M25, KP5, ?" style="flex:1">
+        <button id="btnTerm" class="needs-link">Envoyer</button>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const MODES = ['STOP', 'MANUEL', 'AUTO', 'DÉFAUT'];
+const DEFAUTS = ['Aucun', 'Capteur de position perdu', 'Surintensité', "Arrêt d'urgence (bouton bleu)"];
+const MAX_POINTS = 20 * 60 * 20;          // 20 min d'historique à 20 trames/s
+const MAX_REC = 20 * 60 * 60;             // 1 h d'enregistrement
+
+const state = {
+  link: null,
+  data: [], last: null,
+  firstRaw: null, lastRaw: null, tBase: 0,
+  params: null,
+  recording: false, rec: [],
+  paused: false, pauseEnd: 0,
+  markers: [],
+  frames: 0,
+  dirty: true,
+  test: null, lastTest: null,
+};
+
+/* ---------------- Journal ---------------- */
+function log(msg, cls = 'info') {
+  const el = $('log');
+  const line = document.createElement('div');
+  line.className = cls;
+  const h = new Date().toLocaleTimeString('fr-FR');
+  line.textContent = `[${h}] ${msg}`;
+  el.appendChild(line);
+  while (el.childElementCount > 500) el.firstChild.remove();
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ---------------- Envoi ---------------- */
+function send(line) {
+  if (!state.link) { log('Non connecté : commande non envoyée (' + line + ')', 'error'); return false; }
+  log('→ ' + line, 'tx');
+  state.link.send(line);
+  return true;
+}
+
+/* ---------------- Réception ---------------- */
+function handleLine(line) {
+  line = line.trim();
+  if (!line) return;
+  const c = line[0];
+  if (c === 'D') {
+    const f = line.split(',');
+    if (f.length < 10) return;
+    const raw = +f[1];
+    if (!Number.isFinite(raw)) return;
+    if (state.firstRaw === null || raw < state.lastRaw) {      // 1re trame ou carte redémarrée
+      state.tBase = state.data.length ? state.data[state.data.length - 1].t + 0.05 : 0;
+      state.firstRaw = raw;
+    }
+    state.lastRaw = raw;
+    const s = {
+      t: state.tBase + (raw - state.firstRaw) / 1000,
+      pos: +f[2], cons: +f[3], cmd: +f[4] / 10,
+      v: +f[5] / 1000, i: +f[6] / 1000,
+      mode: +f[7], ok: +f[8], def: +f[9],
+    };
+    s.p = s.v * s.i;
+    onSample(s);
+  } else if (c === 'P') {
+    const f = line.split(',');
+    if (f.length < 8) return;
+    state.params = { kp: +f[1], ki: +f[2], cons: +f[3], imax: +f[4], te: +f[5], pmin: +f[6], pmax: +f[7] };
+    const p = state.params;
+    $('paramsTxt').textContent = `Paramètres carte : Kp = ${p.kp}, Ki = ${p.ki}, consigne = ${p.cons} mm, I max = ${p.imax} A, Te = ${p.te} ms, plage ${p.pmin}–${p.pmax} mm`;
+    $('kp').value = p.kp; $('ki').value = p.ki;
+    for (const id of ['consRange', 'consNum']) { $(id).min = p.pmin; $(id).max = p.pmax; }
+    if (!state.paramsSynced) { setConsInputs(p.cons); state.paramsSynced = true; }   // seulement à la connexion
+  } else if (c === '#') {
+    log(line.slice(1), 'info');
+  } else if (c === '!') {
+    log(line.slice(1), 'error');
+  } else {
+    log(line, 'raw');
+  }
+}
+
+function onSample(s) {
+  const prev = state.last;
+  state.last = s;
+  state.frames++;
+  state.data.push(s);
+  if (state.data.length > MAX_POINTS) state.data.splice(0, state.data.length - MAX_POINTS);
+  if (state.recording) {
+    state.rec.push(s);
+    if (state.rec.length >= MAX_REC) { toggleRec(); log('Enregistrement arrêté : limite d\'1 h atteinte', 'error'); }
+  }
+  if (!prev || prev.mode !== s.mode) onModeChange(s);
+  if (state.test) testOnSample(s);
+  state.dirty = true;
+}
+
+function onModeChange(s) {
+  $('txtMode').textContent = MODES[s.mode] ?? '?';
+  $('pillMode').className = 'pill ' + (s.mode === 3 ? 'err' : (s.mode === 0 ? '' : 'on'));
+  [['mStop', 0], ['mMan', 1], ['mAuto', 2]].forEach(([id, m]) => $(id).classList.toggle('sel', s.mode === m));
+  const b = $('banner');
+  if (s.mode === 3) {
+    $('bannerTxt').textContent = 'Défaut : ' + (DEFAUTS[s.def] ?? s.def);
+    b.classList.add('show');
+  } else {
+    b.classList.remove('show');
+  }
+}
+
+/* ---------------- Liaison série (Web Serial) ---------------- */
+async function connectSerial() {
+  if (!('serial' in navigator)) {
+    log('Ce navigateur ne gère pas le port série : ouvre ce fichier avec Microsoft Edge ou Google Chrome.', 'error');
+    alert('Port série non disponible.\nOuvre ce fichier avec Microsoft Edge ou Google Chrome (version ordinateur).');
+    return;
+  }
+  let port;
+  try { port = await navigator.serial.requestPort(); }
+  catch { return; }                                   // fenêtre de choix annulée
+  try { await port.open({ baudRate: 115200 }); }
+  catch (e) {
+    log("Impossible d'ouvrir le port : " + e.message + ' (déjà ouvert par STM32CubeIDE, PuTTY ou un autre onglet ?)', 'error');
+    return;
+  }
+  const enc = new TextEncoder();
+  const writer = port.writable.getWriter();
+  const decoder = new TextDecoderStream();
+  const pipeDone = port.readable.pipeTo(decoder.writable).catch(() => {});
+  const reader = decoder.readable.getReader();
+  let alive = true;
+
+  const link = {
+    kind: 'serial',
+    send: line => writer.write(enc.encode(line + '\n')).catch(e => log('Erreur écriture : ' + e.message, 'error')),
+    close: async () => {
+      if (!alive) return;
+      alive = false;
+      try { await writer.write(enc.encode('S\n')); } catch {}
+      try { await reader.cancel(); } catch {}
+      await pipeDone;
+      try { writer.releaseLock(); } catch {}
+      try { await port.close(); } catch {}
+    },
+  };
+  setLink(link, 'Carte connectée');
+
+  (async () => {
+    let buf = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += value;
+        const parts = buf.split(/[\r\n]+/);
+        buf = parts.pop();
+        parts.forEach(handleLine);
+        if (buf.length > 1000) buf = '';
+      }
+    } catch (e) {
+      if (alive) log('Liaison perdue : ' + e.message, 'error');
+    } finally {
+      try { reader.releaseLock(); } catch {}
+      if (alive) {
+        alive = false;
+        try { writer.releaseLock(); } catch {}
+        try { await port.close(); } catch {}
+        if (state.link === link) setLink(null);
+      }
+    }
+  })();
+}
+
+function startDemo() {
+  const dev = new FakeDevice(handleLine);
+  setLink({ kind: 'demo', send: l => dev.write(l), close: async () => dev.stop() }, 'Démo (simulation)');
+  dev.start();
+}
+
+async function disconnect() {
+  const l = state.link;
+  if (!l) return;
+  if (state.test) cancelTest('déconnexion');
+  setLink(null);
+  await l.close();
+}
+
+function setLink(link, label) {
+  state.link = link;
+  state.paramsSynced = false;
+  state.firstRaw = null;
+  state.last = null;
+  const on = !!link;
+  $('pillLink').className = 'pill ' + (on ? 'on' : '');
+  $('txtLink').textContent = on ? label : 'Déconnecté';
+  $('btnConnect').disabled = on;
+  $('btnDemo').disabled = on;
+  $('btnDisconnect').disabled = !on;
+  document.querySelectorAll('.needs-link').forEach(b => b.disabled = !on);
+  if (!on) {
+    $('txtMode').textContent = '—';
+    $('pillMode').className = 'pill';
+    $('banner').classList.remove('show');
+    ['mStop', 'mMan', 'mAuto'].forEach(id => $(id).classList.remove('sel'));
+    log('Déconnecté.', 'info');
+  } else {
+    log(label + '.', 'info');
+    setTimeout(() => { if (state.link === link) send('?'); }, 400);
+  }
+  updateTestButtons();
+  state.dirty = true;
+}
+
+/* ---------------- Simulateur (mode démo) ----------------
+   Reproduit le firmware (modes, PI, sécurités, protocole) et un modèle
+   thermique simple du ressort : puissance -> température (1er ordre + retard)
+   -> position (transformation de phase en forme de S).                   */
+class FakeDevice {
+  constructor(onLine) {
+    this.onLine = onLine;
+    this.mode = 0; this.def = 0;
+    this.Kp = 6; this.Ki = 1.5; this.cons = 150; this.integ = 0;
+    this.cmd = 0; this.man = 0;
+    this.T = 22; this.pos = 110; this.ok = 1;
+    this.delay = new Array(6).fill(0);          // 0,3 s de retard thermique
+    this.t0 = performance.now();
+  }
+  emit(l) { setTimeout(() => this.onLine(l), 0); }
+  start() {
+    this.emit('#[DEMO] Asservissement AMF simulé - mode STOP');
+    this.sendParams();
+    this.timer = setInterval(() => this.step(), 50);
+  }
+  stop() { clearInterval(this.timer); }
+  sendParams() { this.emit(`P,${this.Kp.toFixed(2)},${this.Ki.toFixed(2)},${this.cons},2.50,50,20,350`); }
+  goAuto() {
+    const e = this.cons - this.pos;
+    this.integ = this.Ki > 0 ? Math.min(Math.max((this.cmd - this.Kp * e) / this.Ki, 0), 100 / this.Ki) : 0;
+    this.mode = 2;
+  }
+  write(line) {
+    const p = line.trim(); const c = (p[0] || '').toUpperCase(); const v = parseFloat(p.slice(1));
+    if (c === 'C' || /^\d/.test(p)) {
+      const x = c === 'C' ? v : parseFloat(p);
+      if (x >= 20 && x <= 350) { this.cons = Math.round(x); this.emit(`#OK consigne=${this.cons} mm`); }
+      else this.emit('#ERR consigne hors [20 ; 350] mm');
+    } else if (c === 'A') {
+      if (this.mode === 3) this.emit('#ERR acquitter le defaut (R) avant'); else { this.goAuto(); this.emit('#OK mode AUTO'); }
+    } else if (c === 'M') {
+      this.man = Math.min(Math.max(v || 0, 0), 100);
+      if (this.mode === 3) this.emit('#ERR acquitter le defaut (R) avant'); else { this.mode = 1; this.emit(`#OK mode MANUEL ${this.man.toFixed(2)} %`); }
+    } else if (c === 'S') {
+      if (this.mode !== 3) this.mode = 0; this.cmd = 0; this.emit('#OK mode STOP');
+    } else if (c === 'R') {
+      if (this.mode === 3) { this.mode = 0; this.def = 0; this.emit('#OK defaut acquitte, mode STOP'); } else this.emit('#OK aucun defaut');
+    } else if (c === 'K') {
+      const k = (p[1] || '').toUpperCase(); const g = parseFloat(p.slice(2));
+      if (!(g >= 0)) this.emit('#ERR gain negatif refuse');
+      else if (k === 'P') { this.Kp = g; this.sendParams(); }
+      else if (k === 'I') { this.integ = g > 0 ? this.integ * this.Ki / g : 0; this.Ki = g; this.sendParams(); }
+      else this.emit('#ERR utiliser KP<val> ou KI<val>');
+    } else if (c === '?') {
+      this.sendParams();
+    } else if (c === 'X') {                      // spécial démo : simule un arrêt d'urgence
+      this.cmd = 0; this.mode = 3; this.def = 3; this.emit('!DEFAUT BOUTON');
+    } else if (p) this.emit('#ERR commande inconnue');
+  }
+  step() {
+    const dt = 0.05;
+    // --- capteur ---
+    this.ok = Math.random() > 0.01 ? 1 : 0;
+    const posVraie = 110 + 70 / (1 + Math.exp(-(this.T - 55) / 5));
+    if (this.ok) this.pos = Math.round(posVraie + gauss() * 0.8);
+    // --- commande ---
+    if (this.mode === 2) {
+      const e = this.cons - this.pos;
+      const ie = this.integ + e * dt;
+      let u = this.Kp * e + this.Ki * ie;
+      if (u > 100) { u = 100; if (e < 0) this.integ = ie; }
+      else if (u < 0) { u = 0; if (e > 0) this.integ = ie; }
+      else this.integ = ie;
+      this.cmd = u;
+    } else if (this.mode === 1) this.cmd = this.man;
+    else this.cmd = 0;
+    // --- physique : P = u x 6,25 W, Rth = 12 K/W, tau = 8 s ---
+    this.delay.push(this.cmd / 100 * 6.25);
+    const P = this.delay.shift();
+    this.T += dt * (12 * P - (this.T - 22)) / 8;
+    const V = 5 * this.cmd / 100 + gauss() * 0.01;
+    const I = V / 4 + gauss() * 0.005;
+    const t = Math.round(performance.now() - this.t0);
+    this.emit(`D,${t},${this.pos},${this.cons},${Math.round(this.cmd * 10)},${Math.max(0, Math.round(V * 1000))},${Math.max(0, Math.round(I * 1000))},${this.mode},${this.ok},${this.def}`);
+  }
+}
+function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) * 1.15; }
+
+/* ---------------- Graphiques ---------------- */
+function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function niceStep(range, n) {
+  const raw = range / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), r = raw / mag;
+  return (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag;
+}
+function fmt(v, step) { const d = step < 1 ? Math.min(3, Math.ceil(-Math.log10(step))) : 0; return v.toFixed(d); }
+
+class Chart {
+  constructor(canvas, series, opts = {}) {
+    this.c = canvas; this.ctx = canvas.getContext('2d');
+    this.series = series; this.minSpan = opts.minSpan || 1; this.fixed = opts.fixed || null;
+    this.hoverX = null;
+    canvas.addEventListener('mousemove', e => { this.hoverX = e.clientX - canvas.getBoundingClientRect().left; state.dirty = true; });
+    canvas.addEventListener('mouseleave', () => { this.hoverX = null; state.dirty = true; });
+  }
+  draw(rows, t0, t1, markers) {
+    const dpr = window.devicePixelRatio || 1, r = this.c.getBoundingClientRect();
+    const W = r.width, H = r.height;
+    if (this.c.width !== Math.round(W * dpr) || this.c.height !== Math.round(H * dpr)) {
+      this.c.width = Math.round(W * dpr); this.c.height = Math.round(H * dpr);
+    }
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const L = 48, R = 10, T = 8, B = 22, pw = W - L - R, ph = H - T - B;
+    if (pw < 30 || ph < 30) return;
+    const grid = cssVar('--grid'), axis = cssVar('--axis'), muted = cssVar('--muted'), text = cssVar('--text'), panel = cssVar('--panel'), border = cssVar('--border');
+
+    // Échelle verticale automatique
+    let lo = Infinity, hi = -Infinity;
+    for (const row of rows) for (const s of this.series) { const v = row[s.key]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (this.fixed) { lo = Math.min(lo, this.fixed[0]); hi = Math.max(hi, this.fixed[1]); }
+    if (!Number.isFinite(lo)) { lo = 0; hi = this.minSpan; }
+    if (hi - lo < this.minSpan) { const m = (hi + lo) / 2; lo = m - this.minSpan / 2; hi = m + this.minSpan / 2; }
+    const ys = niceStep(hi - lo, Math.max(2, Math.floor(ph / 40)));
+    lo = Math.floor(lo / ys) * ys; hi = Math.ceil(hi / ys) * ys;
+    if (this.fixed && this.fixed[0] === 0 && lo < 0) lo = 0;
+    const X = t => L + (t - t0) / (t1 - t0) * pw;
+    const Y = v => T + (hi - v) / (hi - lo) * ph;
+
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.lineWidth = 1;
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let v = lo; v <= hi + ys / 2; v += ys) {
+      const y = Math.round(Y(v)) + 0.5;
+      ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke();
+      ctx.fillStyle = muted; ctx.fillText(fmt(v, ys), L - 6, y);
+    }
+    const xs = niceStep(t1 - t0, Math.max(2, Math.floor(pw / 80)));
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (let t = Math.ceil(t0 / xs) * xs; t <= t1; t += xs) {
+      const x = Math.round(X(t)) + 0.5;
+      ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
+      ctx.fillStyle = muted; ctx.fillText(fmt(t, xs) + ' s', x, T + ph + 5);
+    }
+    ctx.strokeStyle = axis; ctx.beginPath(); ctx.moveTo(L + 0.5, T); ctx.lineTo(L + 0.5, T + ph + 0.5); ctx.lineTo(L + pw, T + ph + 0.5); ctx.stroke();
+
+    // Repères (échelons d'essai)
+    ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = axis; ctx.fillStyle = muted; ctx.textAlign = 'left';
+    for (const m of markers) {
+      if (m.t < t0 || m.t > t1) continue;
+      const x = Math.round(X(m.t)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
+      ctx.fillText(m.label, x + 4, T + 2);
+    }
+    ctx.restore();
+
+    // Courbes
+    ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+    ctx.lineJoin = 'round';
+    for (const s of this.series) {
+      ctx.strokeStyle = cssVar(s.color); ctx.lineWidth = s.width || 1.6;
+      if (s.dash) ctx.setLineDash(s.dash); else ctx.setLineDash([]);
+      ctx.beginPath();
+      let started = false;
+      for (const row of rows) {
+        const x = X(row.t), y = Y(row[s.key]);
+        if (s.step && started) ctx.lineTo(x, ctx._lastY);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+        ctx._lastY = y;
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Survol : valeurs au curseur
+    if (this.hoverX !== null && rows.length && this.hoverX >= L && this.hoverX <= L + pw) {
+      const t = t0 + (this.hoverX - L) / pw * (t1 - t0);
+      const row = rows[nearest(rows, t)];
+      const x = Math.round(X(row.t)) + 0.5;
+      ctx.strokeStyle = axis; ctx.setLineDash([]); ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
+      const lines = [`t = ${row.t.toFixed(2)} s`, ...this.series.map(s => `${s.label} : ${row[s.key].toFixed(s.dec ?? 2)}`)];
+      ctx.font = '12px system-ui, sans-serif';
+      const bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 16, bh = lines.length * 16 + 8;
+      let bx = x + 10; if (bx + bw > L + pw) bx = x - 10 - bw;
+      ctx.fillStyle = panel; ctx.strokeStyle = border; ctx.fillRect(bx, T + 4, bw, bh); ctx.strokeRect(bx + 0.5, T + 4.5, bw, bh);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      lines.forEach((l, k) => {
+        ctx.fillStyle = k === 0 ? muted : cssVar(this.series[k - 1].color);
+        ctx.fillText(l, bx + 8, T + 9 + k * 16);
+      });
+      for (const s of this.series) {
+        ctx.fillStyle = cssVar(s.color); ctx.beginPath(); ctx.arc(x, Y(row[s.key]), 3, 0, 7); ctx.fill();
+      }
+      ctx.fillStyle = text;
+    }
+  }
+}
+function lowerBound(rows, t) { let a = 0, b = rows.length; while (a < b) { const m = (a + b) >> 1; if (rows[m].t < t) a = m + 1; else b = m; } return a; }
+function nearest(rows, t) { const i = lowerBound(rows, t); if (i <= 0) return 0; if (i >= rows.length) return rows.length - 1; return (t - rows[i - 1].t < rows[i].t - t) ? i - 1 : i; }
+
+const charts = {
+  pos: new Chart($('cPos'), [
+    { key: 'cons', label: 'Consigne (mm)', color: '--c-cons', dash: [6, 4], step: true, dec: 0 },
+    { key: 'pos', label: 'Position (mm)', color: '--c-pos', width: 1.8, dec: 0 },
+  ], { minSpan: 20 }),
+  cmd: new Chart($('cCmd'), [{ key: 'cmd', label: 'Commande (%)', color: '--c-cmd', dec: 1 }], { minSpan: 10, fixed: [0, 10] }),
+  elec: new Chart($('cElec'), [
+    { key: 'v', label: 'Tension (V)', color: '--c-v' },
+    { key: 'i', label: 'Courant (A)', color: '--c-i' },
+    { key: 'p', label: 'Puissance (W)', color: '--c-p' },
+  ], { minSpan: 0.5, fixed: [0, 0.5] }),
+};
+
+function render() {
+  const d = state.data;
+  const tEnd = state.paused ? state.pauseEnd : (d.length ? d[d.length - 1].t : 0);
+  const w = $('win').value;
+  let t0, t1;
+  if (w === 'all') { t0 = d.length ? d[0].t : 0; t1 = Math.max(tEnd, t0 + 5); }
+  else {
+    const win = +w;
+    const tStart = d.length ? d[0].t : 0;
+    if (tEnd - tStart < win) { t0 = tStart; t1 = tStart + win; } else { t0 = tEnd - win; t1 = tEnd; }
+  }
+  const rows = d.slice(Math.max(0, lowerBound(d, t0) - 1), lowerBound(d, t1 + 1e-9));
+  for (const k in charts) charts[k].draw(rows, t0, t1, state.markers);
+
+  const s = state.last;
+  const set = (id, v) => { $(id).textContent = v; };
+  if (s) {
+    set('kPos', s.pos); set('kCons', s.cons); set('kErr', (s.cons - s.pos).toFixed(0));
+    set('kCmd', s.cmd.toFixed(1)); set('kV', s.v.toFixed(2)); set('kI', s.i.toFixed(2)); set('kP', s.p.toFixed(2));
+    const ok = $('kOk'); ok.textContent = s.ok ? 'OK' : 'Perdu'; ok.style.color = s.ok ? 'var(--ok)' : 'var(--danger)';
+  } else {
+    ['kPos', 'kCons', 'kErr', 'kCmd', 'kV', 'kI', 'kP', 'kOk'].forEach(id => set(id, '—'));
+    $('kOk').style.color = '';
+  }
+  $('recInfo').textContent = `${state.rec.length} point${state.rec.length > 1 ? 's' : ''}` + (state.recording ? ' (en cours)' : '');
+}
+(function loop() { if (state.dirty) { state.dirty = false; render(); } requestAnimationFrame(loop); })();
+window.addEventListener('resize', () => state.dirty = true);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => state.dirty = true);
+
+setInterval(() => {
+  const fps = state.frames; state.frames = 0;
+  const p = $('pillRate');
+  p.textContent = `${fps} trames/s`;
+  p.className = 'pill ' + (state.link ? (fps > 0 ? 'on' : 'err') : '');
+  if (state.link && fps === 0) p.textContent = 'Aucune trame reçue';
+}, 1000);
+
+/* ---------------- Export CSV ---------------- */
+const CSV_COLS = [
+  ['t_s', s => s.t, 3], ['consigne_mm', s => s.cons, 0], ['position_mm', s => s.pos, 0], ['erreur_mm', s => s.cons - s.pos, 0],
+  ['commande_pct', s => s.cmd, 1], ['tension_V', s => s.v, 3], ['courant_A', s => s.i, 3], ['puissance_W', s => s.p, 3],
+  ['mode', s => s.mode, 0], ['capteur_ok', s => s.ok, 0], ['defaut', s => s.def, 0],
+];
+function toCSV(rows, t0 = 0) {
+  const fr = $('csvFr').checked, sep = fr ? ';' : ',';
+  const out = [CSV_COLS.map(c => c[0]).join(sep)];
+  for (const s of rows) {
+    out.push(CSV_COLS.map(([n, f, dec]) => {
+      let v = (n === 't_s' ? f(s) - t0 : f(s)).toFixed(dec);
+      return fr ? v.replace('.', ',') : v;
+    }).join(sep));
+  }
+  return out.join('\r\n');
+}
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function stamp() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; }
+
+function toggleRec() {
+  state.recording = !state.recording;
+  if (state.recording) { state.rec = []; log('Enregistrement démarré.'); }
+  else log(`Enregistrement arrêté (${state.rec.length} points).`);
+  $('btnRec').textContent = state.recording ? '■ Arrêter' : '● Enregistrer';
+  $('btnRec').classList.toggle('danger', state.recording);
+  state.dirty = true;
+}
+
+/* ---------------- Essai indiciel ---------------- */
+function updateTestType() {
+  const bo = $('tType').value === 'bo';
+  $('lV0').textContent = bo ? 'PWM initiale (%)' : 'Consigne initiale (mm)';
+  $('lV1').textContent = bo ? 'PWM finale (%)' : 'Consigne finale (mm)';
+  $('tV0').value = bo ? 0 : 130; $('tV1').value = bo ? 40 : 160;
+  $('tPre').value = bo ? 5 : 30; $('tPost').value = bo ? 60 : 40;
+  $('tStopEnd').checked = bo;
+}
+function updateTestButtons() {
+  const running = !!state.test;
+  $('btnTest').disabled = !state.link || running;
+  $('btnTestCancel').disabled = !running;
+  $('btnTestCsv').disabled = !state.lastTest || running;
+  $('tType').disabled = running;
+}
+function startTest() {
+  if (!state.link) return;
+  if (state.last && state.last.mode === 3) { log("Acquitte d'abord le défaut avant de lancer un essai.", 'error'); return; }
+  const type = $('tType').value, v0 = +$('tV0').value, v1 = +$('tV1').value, pre = +$('tPre').value, post = +$('tPost').value;
+  const lim = type === 'bo' ? [0, 100] : [state.params?.pmin ?? 20, state.params?.pmax ?? 350];
+  if (![v0, v1].every(v => Number.isFinite(v) && v >= lim[0] && v <= lim[1])) { log(`Valeurs d'essai hors limites [${lim[0]} ; ${lim[1]}].`, 'error'); return; }
+  if (v0 === v1) { log("Les valeurs initiale et finale doivent être différentes.", 'error'); return; }
+  if (!(pre >= 1 && post >= 2)) { log('Durées invalides.', 'error'); return; }
+  state.test = { type, v0, v1, pre, post, stopEnd: $('tStopEnd').checked, phase: 'pre', tStart: null, tStep: null, samples: [] };
+  $('tResults').innerHTML = '';
+  if (type === 'bo') send('M' + v0); else { send('C' + v0); send('A'); }
+  if (!state.recording) toggleRec();
+  log(`Essai ${type === 'bo' ? 'boucle ouverte' : 'boucle fermée'} : ${v0} → ${v1}, attente ${pre} s, mesure ${post} s.`);
+  updateTestButtons();
+}
+function testOnSample(s) {
+  const T = state.test;
+  if (T.tStart === null) T.tStart = s.t;
+  T.samples.push(s);
+  if (s.mode === 3) { cancelTest('défaut de la carte'); return; }
+  const total = T.pre + T.post, el = s.t - T.tStart;
+  $('tProg').style.width = Math.min(100, el / total * 100) + '%';
+  if (T.phase === 'pre') {
+    $('tStatus').textContent = `Stabilisation : échelon dans ${Math.max(0, T.pre - el).toFixed(0)} s`;
+    if (el >= T.pre) {
+      T.phase = 'post'; T.tStep = s.t;
+      send(T.type === 'bo' ? 'M' + T.v1 : 'C' + T.v1);
+      state.markers.push({ t: s.t, label: `échelon ${T.v0}→${T.v1}${T.type === 'bo' ? ' %' : ' mm'}` });
+    }
+  } else {
+    $('tStatus').textContent = `Mesure : ${Math.max(0, T.tStep + T.post - s.t).toFixed(0)} s restantes`;
+    if (s.t - T.tStep >= T.post) finishTest();
+  }
+}
+function cancelTest(why) {
+  if (!state.test) return;
+  log(`Essai annulé (${why}).`, 'error');
+  $('tStatus').textContent = `Essai annulé (${why}).`;
+  $('tProg').style.width = '0';
+  if (state.test.type === 'bo' && state.link && why !== 'déconnexion') send('S');
+  state.test = null;
+  updateTestButtons();
+}
+function finishTest() {
+  const T = state.test;
+  state.test = null;
+  if (T.stopEnd) send('S');
+  if (state.recording) toggleRec();
+  state.lastTest = T;
+  $('tProg').style.width = '100%';
+  $('tStatus').textContent = 'Essai terminé.';
+  log('Essai terminé.');
+  showResults(analyse(T));
+  updateTestButtons();
+}
+
+function analyse(T) {
+  const S = T.samples;
+  const raw = S.map(s => s.pos);
+  const y = raw.map((_, k) => { let a = 0, n = 0; for (let j = Math.max(0, k - 2); j <= Math.min(raw.length - 1, k + 2); j++) { a += raw[j]; n++; } return a / n; });
+  const t = S.map(s => s.t - T.tStep);
+  const mean = (a, b) => { let sum = 0, n = 0; for (let k = 0; k < S.length; k++) if (t[k] >= a && t[k] < b) { sum += raw[k]; n++; } return n ? sum / n : NaN; };
+  const y0 = mean(-Math.min(2, T.pre), 0);
+  const yf = mean(T.post - Math.max(1, T.post * 0.2), T.post + 1);
+  const dy = yf - y0, du = T.v1 - T.v0;
+  const R = { type: T.type, y0, yf, dy, du };
+  if (!Number.isFinite(dy) || Math.abs(dy) < 3) { R.tooSmall = true; return R; }
+  const post = [];
+  for (let k = 0; k < S.length; k++) if (t[k] >= 0) post.push(k);
+  const frac = k => (y[k] - y0) / dy;
+  const cross = f => {
+    for (let n = 1; n < post.length; n++) {
+      const a = post[n - 1], b = post[n];
+      if (frac(b) >= f) { const fa = frac(a), fb = frac(b); return fb === fa ? t[b] : t[a] + (f - fa) / (fb - fa) * (t[b] - t[a]); }
+    }
+    return NaN;
+  };
+  let lastOut = -1;
+  for (let n = 0; n < post.length; n++) if (Math.abs(y[post[n]] - yf) > 0.05 * Math.abs(dy)) lastOut = n;
+  R.t5 = lastOut < 0 ? 0 : (lastOut + 1 < post.length ? t[post[lastOut + 1]] : NaN);
+  let peak = 0;
+  for (const k of post) peak = Math.max(peak, (y[k] - yf) / dy);
+  R.overshoot = Math.max(0, peak * 100);
+  R.t63 = cross(0.63);
+  if (T.type === 'bo') {
+    R.K = dy / du;
+    const t28 = cross(0.28), t40 = cross(0.40);
+    R.tau = 5.5 * (t40 - t28);
+    R.theta = Math.max(0, 2.8 * t28 - 1.8 * t40);
+    if (R.tau > 0) {
+      const lambda = R.tau;                       // réglage modéré : BF aussi rapide que la BO
+      R.kp = R.tau / (Math.abs(R.K) * (lambda + R.theta));
+      R.ki = R.kp / R.tau;
+    }
+  } else {
+    R.cons = T.v1;
+    R.eStat = T.v1 - yf;
+  }
+  return R;
+}
+
+function showResults(R) {
+  const f = (v, d = 1, u = '') => Number.isFinite(v) ? v.toFixed(d).replace('.', ',') + (u ? ' ' + u : '') : '—';
+  let rows = [];
+  if (R.tooSmall) {
+    $('tResults').innerHTML = `<p class="warn">Variation de position trop faible (${f(R.dy, 1, 'mm')}) : augmente l'amplitude de l'échelon ou la durée.</p>`;
+    return;
+  }
+  rows.push(['Position initiale y₀', f(R.y0, 1, 'mm')], ['Position finale y∞', f(R.yf, 1, 'mm')], ['Variation Δy', f(R.dy, 1, 'mm')]);
+  rows.push(['Temps de réponse à 5 %', f(R.t5, 2, 's')], ['Dépassement', f(R.overshoot, 1, '%')]);
+  let extra = '';
+  if (R.type === 'bo') {
+    rows.push(['Gain statique K = Δy/Δu', f(R.K, 3, 'mm/%')], ['t à 63 %', f(R.t63, 2, 's')]);
+    rows.push(['Broïda : constante de temps τ', f(R.tau, 2, 's')], ['Broïda : retard θ', f(R.theta, 2, 's')]);
+    if (R.kp) {
+      rows.push(['PI proposé : Kp', f(R.kp, 3, '%/mm')], ['PI proposé : Ki', f(R.ki, 3, '%/(mm·s)')]);
+      extra += `<div class="row" style="margin-top:8px"><button id="btnApplyPI" class="primary needs-link">Envoyer ces gains à la carte</button></div>
+                <p class="hint">Modèle K·e<sup>−θp</sup>/(1+τp), réglage IMC avec λ = τ : Kp = τ / (|K|·(λ+θ)), Ki = Kp/τ. Point de départ, à affiner par essais.</p>`;
+    }
+    if (R.K < 0) extra += `<p class="warn">Le gain K est négatif : chauffer fait DIMINUER la distance mesurée. Mets SENS_ERREUR à (−1.0f) dans main.c avant de passer en AUTO.</p>`;
+  } else {
+    rows.push(['Consigne finale', f(R.cons, 0, 'mm')], ['Erreur statique', f(R.eStat, 1, 'mm')]);
+  }
+  $('tResults').innerHTML = '<table class="res">' + rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('') + '</table>' + extra;
+  const b = $('btnApplyPI');
+  if (b) {
+    b.disabled = !state.link;
+    b.onclick = () => {
+      const kp = +R.kp.toFixed(3), ki = +R.ki.toFixed(3);
+      $('kp').value = kp; $('ki').value = ki;
+      send('KP' + kp); send('KI' + ki);
+    };
+  }
+}
+
+/* ---------------- Interface ---------------- */
+function setConsInputs(v) { $('consRange').value = v; $('consNum').value = v; }
+function link2(range, num) {
+  $(range).addEventListener('input', () => $(num).value = $(range).value);
+  $(num).addEventListener('input', () => $(range).value = $(num).value);
+}
+link2('consRange', 'consNum');
+link2('manRange', 'manNum');
+
+[100, 130, 160, 200].forEach(v => {
+  const b = document.createElement('button');
+  b.textContent = v + ' mm'; b.className = 'needs-link';
+  b.onclick = () => { setConsInputs(v); send('C' + v); };
+  $('consPresets').appendChild(b);
+});
+
+function stopAll() { if (state.test) cancelTest('arrêt manuel'); send('S'); }
+$('btnStop').onclick = stopAll;
+$('mStop').onclick = stopAll;
+$('mMan').onclick = () => send('M' + $('manNum').value);
+$('mAuto').onclick = () => send('A');
+$('btnAck').onclick = () => send('R');
+$('btnCons').onclick = () => send('C' + Math.round(+$('consNum').value));
+$('btnMan').onclick = () => send('M' + Math.min(100, Math.max(0, +$('manNum').value)));
+$('btnGains').onclick = () => {
+  const kp = +$('kp').value, ki = +$('ki').value;
+  if (!(kp >= 0 && ki >= 0)) { log('Gains invalides.', 'error'); return; }
+  send('KP' + kp); send('KI' + ki);
+};
+$('btnParams').onclick = () => send('?');
+$('btnConnect').onclick = connectSerial;
+$('btnDemo').onclick = startDemo;
+$('btnDisconnect').onclick = disconnect;
+$('btnTerm').onclick = () => { const v = $('term').value.trim(); if (v) { send(v); $('term').value = ''; } };
+$('term').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnTerm').click(); });
+$('consNum').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnCons').click(); });
+$('manNum').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnMan').click(); });
+
+$('tType').onchange = updateTestType;
+$('btnTest').onclick = startTest;
+$('btnTestCancel').onclick = () => cancelTest('annulé par l\'utilisateur');
+$('btnTestCsv').onclick = () => { const T = state.lastTest; if (T) download(`essai_${T.type}_${stamp()}.csv`, toCSV(T.samples, T.tStep)); };
+
+$('btnPause').onclick = () => {
+  state.paused = !state.paused;
+  if (state.paused) state.pauseEnd = state.data.length ? state.data[state.data.length - 1].t : 0;
+  $('btnPause').textContent = state.paused ? 'Reprendre' : 'Pause';
+  state.dirty = true;
+};
+$('btnClear').onclick = () => { state.data = []; state.markers = []; state.dirty = true; };
+$('win').onchange = () => state.dirty = true;
+$('btnRec').onclick = toggleRec;
+$('btnCsv').onclick = () => {
+  const rows = state.rec.length ? state.rec : state.data;
+  if (!rows.length) { log('Rien à exporter.', 'error'); return; }
+  download(`mesures_amf_${stamp()}.csv`, toCSV(rows, rows[0].t));
+  log(`CSV exporté (${rows.length} points${state.rec.length ? ', enregistrement' : ', historique complet'}).`);
+};
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.link) { e.preventDefault(); stopAll(); } });
+window.addEventListener('beforeunload', () => { if (state.link) state.link.send('S'); });
+
+setLink(null);
+$('log').innerHTML = '';
+log('Prêt. « Connecter la carte » pour la Nucleo (115200 bauds) ou « Mode démo » pour tester sans matériel.');
+if (!('serial' in navigator)) log('Attention : ce navigateur ne gère pas le port série. Utilise Edge ou Chrome.', 'error');
+</script>
+</body>
+</html>
