@@ -1,0 +1,9 @@
+Debug/
+.metadata/
+.settings/
+*.launch
+*.elf
+*.o
+*.d
+__pycache__/
+.venv/
