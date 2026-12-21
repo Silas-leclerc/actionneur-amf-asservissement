@@ -60,6 +60,8 @@ J'ai pris en charge **la partie correcteur**, de la théorie jusqu'à la confron
   <img src="docs/img/resultats.png" width="48%" alt="Mesures superposées à la théorie">
 </p>
 
+J'ai aussi participé à l'intégration du système et aux essais sur le banc.
+
 **Ce que les mesures ont confirmé** : avec P seul, l'erreur suit bien la loi en 1/Kp (25,8, puis 12,2, 8,0 et 5,5 mm pour Kp = 2, 4, 6 et 8). L'écart à Kp = 1 (57 mm, la masse ne monte pas) vient de l'hystérésis de l'alliage. Avec Kp = 8, toutes les valeurs de Ki entre 0,75 et 3 respectent les critères ; Ki = 0,25 est trop lent (39 s).
 
 Projet encadré par Jean-Matthieu Bourgeot (ENIB).
